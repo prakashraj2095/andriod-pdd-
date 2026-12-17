@@ -35,18 +35,30 @@ private class FakeAIRepository : AIRepository {
     private val _currentConversation = MutableStateFlow(AIConversation())
     override val currentConversation: StateFlow<AIConversation> = _currentConversation.asStateFlow()
     override val isConfigured: Boolean = true
+    var shouldEmitError: Boolean = false
+    var sendCalls: Int = 0
+    var retryCalls: Int = 0
 
     override suspend fun sendMessageStream(prompt: String, contextType: String?): Flow<AIMessage> = flow {
+        sendCalls++
         val userMsg = AIMessage(
             sender = AISender.USER,
             content = prompt,
             status = AIMessageStatus.SENT
         )
-        val assistantMsg = AIMessage(
-            sender = AISender.ASSISTANT,
-            content = "Explanation for: $prompt",
-            status = AIMessageStatus.SENT
-        )
+        val assistantMsg = if (shouldEmitError) {
+            AIMessage(
+                sender = AISender.ASSISTANT,
+                content = "Network error while contacting Gemini.",
+                status = AIMessageStatus.ERROR
+            )
+        } else {
+            AIMessage(
+                sender = AISender.ASSISTANT,
+                content = "Explanation for: $prompt",
+                status = AIMessageStatus.SENT
+            )
+        }
         _currentConversation.value = _currentConversation.value.copy(
             messages = _currentConversation.value.messages + userMsg + assistantMsg
         )
@@ -56,7 +68,15 @@ private class FakeAIRepository : AIRepository {
     override suspend fun sendMessage(prompt: String, contextType: String?): AIMessage =
         AIMessage(sender = AISender.ASSISTANT, content = "Explanation for: $prompt", status = AIMessageStatus.SENT)
 
-    override suspend fun retryLastMessage(): Flow<AIMessage> = flow {}
+    override suspend fun retryLastMessage(): Flow<AIMessage> = flow {
+        retryCalls++
+        val recovered = AIMessage(
+            sender = AISender.ASSISTANT,
+            content = "Recovered explanation",
+            status = AIMessageStatus.SENT
+        )
+        emit(recovered)
+    }
 
     override suspend fun startNewConversation(): AIConversation {
         val conv = AIConversation()
@@ -134,5 +154,40 @@ class AIAssistantViewModelTest {
 
         assertFalse(vm.uiState.value.showClearDialog)
         assertTrue(vm.uiState.value.conversation.messages.isEmpty())
+    }
+
+    @Test
+    fun submitPrompt_ignoresBlankInput() = runTest {
+        val repo = FakeAIRepository()
+        val vm = AIAssistantViewModel(repo, FakeAIAuthRepository())
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect {} }
+
+        vm.onPromptTextChanged("   ")
+        vm.submitPrompt()
+        advanceUntilIdle()
+
+        assertEquals(0, repo.sendCalls)
+        assertTrue(vm.uiState.value.conversation.messages.isEmpty())
+    }
+
+    @Test
+    fun submitPrompt_surfacesErrorState_andRetryClearsIt() = runTest {
+        val repo = FakeAIRepository().apply { shouldEmitError = true }
+        val vm = AIAssistantViewModel(repo, FakeAIAuthRepository())
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect {} }
+
+        vm.onPromptTextChanged("Explain Vasopressin")
+        vm.submitPrompt()
+        advanceUntilIdle()
+
+        assertEquals("Network error while contacting Gemini.", vm.uiState.value.errorMessage)
+        assertFalse(vm.uiState.value.isLoading)
+
+        repo.shouldEmitError = false
+        vm.retryLastMessage()
+        advanceUntilIdle()
+
+        assertEquals(1, repo.retryCalls)
+        assertEquals(null, vm.uiState.value.errorMessage)
     }
 }
