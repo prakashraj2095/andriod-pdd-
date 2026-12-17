@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">ICUAI</string>
+    <string name="app_subtitle">Critical Care Assistant</string>
+    <string name="academic_disclaimer">Clinical decision-support tool. Always verify against approved institutional protocols.</string>
+</resources>
